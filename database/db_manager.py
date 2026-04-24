@@ -249,13 +249,43 @@ class DatabaseManager:
             return True
         return False
     
-    def check_ending_conditions(self, suspect_id, collected_clue_ids, case_id=1):
+    def check_ending_conditions(self, suspect_id, collected_clue_ids, case_id=1, notes_analysis=None):
         endings = self.get_all_endings(case_id)
+        
         for ending in endings:
             if ending['required_suspect_id'] == suspect_id:
                 required_clues = json.loads(ending['required_clue_ids']) if ending['required_clue_ids'] else []
-                if all(clue in collected_clue_ids for clue in required_clues):
+                
+                match_count = sum(1 for clue in required_clues if clue in collected_clue_ids)
+                total_required = len(required_clues)
+                
+                match_threshold = 0.6
+                bonus_threshold = 0.4
+                
+                if notes_analysis and 'mentioned_suspects' in notes_analysis:
+                    if suspect_id in notes_analysis['mentioned_suspects']:
+                        mention_count = notes_analysis['mentioned_suspects'][suspect_id]
+                        
+                        if mention_count >= 3:
+                            match_threshold = 0.4
+                        elif mention_count >= 2:
+                            match_threshold = 0.5
+                        
+                        if ending['is_true_ending']:
+                            bonus_threshold = 0.2
+                
+                if total_required == 0:
                     return ending
+                
+                match_ratio = match_count / total_required
+                
+                if match_ratio >= match_threshold:
+                    return ending
+                
+                if match_ratio >= bonus_threshold and ending['is_true_ending']:
+                    if notes_analysis and suspect_id in notes_analysis.get('mentioned_suspects', {}):
+                        return ending
+        
         return None
     
     def complete_game(self, ending_id, case_id=1):

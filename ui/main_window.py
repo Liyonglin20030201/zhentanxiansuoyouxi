@@ -22,7 +22,11 @@ class DetectiveGame:
         self.current_suspect = None
         self.dialogue_history = []
         self.collected_clues = []
-        self.animation_items = []
+        self.animation_items = {}
+        self.dialogue_cache = {}
+        self._is_closing = False
+        
+        self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
         
         self.images_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'images')
         self.notes_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'notes.txt')
@@ -165,6 +169,29 @@ class DetectiveGame:
         )
         hint_label.pack(fill=tk.X, pady=(5, 0))
     
+    def _on_closing(self):
+        self._is_closing = True
+        self._cancel_all_animations()
+        self.root.destroy()
+    
+    def _cancel_all_animations(self):
+        for clue_id, animation_ids in list(self.animation_items.items()):
+            for anim_id in animation_ids:
+                try:
+                    self.root.after_cancel(anim_id)
+                except:
+                    pass
+        self.animation_items.clear()
+    
+    def _cancel_animation_for_clue(self, clue_id):
+        if clue_id in self.animation_items:
+            for anim_id in self.animation_items[clue_id]:
+                try:
+                    self.root.after_cancel(anim_id)
+                except:
+                    pass
+            del self.animation_items[clue_id]
+    
     def load_game_data(self):
         progress = db_manager.get_game_progress(self.current_case_id)
         if progress:
@@ -207,12 +234,8 @@ class DetectiveGame:
                 btn.pack(side=tk.LEFT, padx=(0, 10))
     
     def update_scene_canvas(self):
-        for item in self.animation_items:
-            try:
-                self.root.after_cancel(item)
-            except:
-                pass
-        self.animation_items = []
+        self._cancel_all_animations()
+        self.dialogue_cache.clear()
         
         self.scene_canvas.delete('all')
         
@@ -334,12 +357,14 @@ class DetectiveGame:
                 )
     
     def create_flashing_clue(self, clue, x, y, w, h, index):
+        clue_id = clue['clue_id']
+        
         glow_rect = self.scene_canvas.create_rectangle(
             x - 5, y - 5, x + w + 5, y + h + 5,
             fill='',
             outline='#FFFF00',
             width=4,
-            tags=('glow', f'glow_{clue["clue_id"]}')
+            tags=('glow', f'glow_{clue_id}')
         )
         
         main_rect = self.scene_canvas.create_rectangle(
@@ -347,7 +372,7 @@ class DetectiveGame:
             fill='#8B0000',
             outline='#FF4500',
             width=3,
-            tags=('clue', f'clue_{clue["clue_id"]}')
+            tags=('clue', f'clue_{clue_id}')
         )
         
         dot_radius = 12
@@ -360,7 +385,7 @@ class DetectiveGame:
             fill='#FF0000',
             outline='#FFD700',
             width=2,
-            tags=('flash_dot', f'dot_{clue["clue_id"]}')
+            tags=('flash_dot', f'dot_{clue_id}')
         )
         
         self.scene_canvas.create_text(
@@ -368,7 +393,7 @@ class DetectiveGame:
             text="?",
             font=('Microsoft YaHei', 14, 'bold'),
             fill='#FFFFFF',
-            tags=('clue_text', f'clue_{clue["clue_id"]}')
+            tags=('clue_text', f'clue_{clue_id}')
         )
         
         label_y = y + h + 15
@@ -377,12 +402,16 @@ class DetectiveGame:
             text=f"【可疑区域 {index}】",
             font=('Microsoft YaHei', 10, 'bold'),
             fill='#FFD700',
-            tags=('clue_label', f'label_{clue["clue_id"]}')
+            tags=('clue_label', f'label_{clue_id}')
         )
         
-        self.animate_flash(flash_dot, glow_rect, True)
+        self.animation_items[clue_id] = []
+        self.animate_flash(clue_id, flash_dot, glow_rect, True)
     
-    def animate_flash(self, dot_id, glow_id, show):
+    def animate_flash(self, clue_id, dot_id, glow_id, show):
+        if self._is_closing:
+            return
+        
         try:
             if show:
                 self.scene_canvas.itemconfig(dot_id, fill='#FF0000')
@@ -391,8 +420,10 @@ class DetectiveGame:
                 self.scene_canvas.itemconfig(dot_id, fill='#FF6347')
                 self.scene_canvas.itemconfig(glow_id, outline='#FF4500')
             
-            animation_id = self.root.after(300, lambda: self.animate_flash(dot_id, glow_id, not show))
-            self.animation_items.append(animation_id)
+            animation_id = self.root.after(300, lambda: self.animate_flash(clue_id, dot_id, glow_id, not show))
+            
+            if clue_id in self.animation_items:
+                self.animation_items[clue_id].append(animation_id)
         except:
             pass
     
@@ -462,7 +493,8 @@ class DetectiveGame:
                 )
                 
                 self.refresh_evidence_list()
-                self.update_scene_canvas()
+                
+                self._remove_clue_from_canvas(clue_id)
                 
                 if clue['is_key_evidence']:
                     self.auto_note(f"重要发现：{clue['clue_name']} - {clue['clue_description'][:50]}...")
@@ -475,6 +507,31 @@ class DetectiveGame:
                         "调查提示",
                         f"你已经收集了所有关键证据（{len(collected_key)}/{len(key_evidence)}）！\n\n现在可以【提交结案报告】了。\n\n菜单：调查 -> 提交结案报告"
                     )
+    
+    def _remove_clue_from_canvas(self, clue_id):
+        self._cancel_animation_for_clue(clue_id)
+        
+        tags_to_remove = [
+            f'glow_{clue_id}',
+            f'clue_{clue_id}',
+            f'dot_{clue_id}',
+            f'label_{clue_id}'
+        ]
+        
+        for tag in tags_to_remove:
+            try:
+                self.scene_canvas.delete(tag)
+            except:
+                pass
+        
+        clues = db_manager.get_clues_by_scene(self.current_scene_id)
+        remaining = [c for c in clues if c['clue_id'] not in self.collected_clues]
+        
+        if not remaining:
+            try:
+                self.scene_canvas.delete('scene_hint')
+            except:
+                pass
     
     def auto_note(self, text):
         current_content = self.notes_text.get(1.0, tk.END)
@@ -566,7 +623,14 @@ class DetectiveGame:
         self.questions_listbox.delete(0, tk.END)
         self.available_nodes = []
         
-        nodes = db_manager.get_dialogue_nodes(self.current_suspect['suspect_id'], parent_node_id)
+        suspect_id = self.current_suspect['suspect_id']
+        cache_key = (suspect_id, parent_node_id)
+        
+        if cache_key in self.dialogue_cache:
+            nodes = self.dialogue_cache[cache_key]
+        else:
+            nodes = db_manager.get_dialogue_nodes(suspect_id, parent_node_id)
+            self.dialogue_cache[cache_key] = nodes
         
         available_count = 0
         for node in nodes:
@@ -855,13 +919,20 @@ class DetectiveGame:
         
         notes_content = self.notes_text.get(1.0, tk.END).lower()
         
+        notes_analysis = self._analyze_notes_for_accusation(notes_content)
+        
         if suspect['name'].lower() in notes_content:
             messagebox.showinfo(
                 "调查分析",
                 f"你在笔记中多次提到【{suspect['name']}】，\n看来你对这个人有深入的分析。\n\n系统正在比对你的推理与证据链..."
             )
         
-        ending = db_manager.check_ending_conditions(suspect_id, self.collected_clues, self.current_case_id)
+        ending = db_manager.check_ending_conditions(
+            suspect_id, 
+            self.collected_clues, 
+            self.current_case_id,
+            notes_analysis
+        )
         
         if ending:
             accusation_window.destroy()
@@ -875,6 +946,29 @@ class DetectiveGame:
                     return
             
             messagebox.showinfo("提示", "调查还不充分，继续寻找线索吧！")
+    
+    def _analyze_notes_for_accusation(self, notes_content):
+        suspects = db_manager.get_all_suspects(self.current_case_id)
+        
+        analysis = {
+            'mentioned_suspects': {},
+            'keywords': [],
+            'mention_count': {}
+        }
+        
+        for suspect in suspects:
+            name_lower = suspect['name'].lower()
+            count = notes_content.count(name_lower)
+            if count > 0:
+                analysis['mentioned_suspects'][suspect['suspect_id']] = count
+                analysis['mention_count'][suspect['name']] = count
+        
+        keywords = ['凶手', '真凶', '犯人', '罪犯', '动机', '作案', '时间线', '证据']
+        for kw in keywords:
+            if kw in notes_content:
+                analysis['keywords'].append(kw)
+        
+        return analysis
     
     def show_ending(self, ending):
         ending_window = tk.Toplevel(self.root)
